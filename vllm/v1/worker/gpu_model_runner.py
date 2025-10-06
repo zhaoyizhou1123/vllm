@@ -1107,14 +1107,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
 
         hidden_states = hidden_states[:num_scheduled_tokens]
         sample_hidden_states = hidden_states[logits_indices]
-        logits = self.model.compute_logits(sample_hidden_states, None)
+        
+        sampling_metadata = self.input_batch.sampling_metadata
+        # if sampling_metadata
+        gen_mode = sampling_metadata.gen_mode
+        if gen_mode is None:
+            logits = self.model.compute_logits(sample_hidden_states, None)
+        else:
+            logits = self.model.compute_logits(
+                sample_hidden_states, None, gen_mode)
 
         # Apply structured output bitmasks if present
         if scheduler_output.grammar_bitmask is not None:
             self.apply_grammar_bitmask(scheduler_output, logits)
 
         # Sample the next token and get logprobs if needed.
-        sampling_metadata = self.input_batch.sampling_metadata
         if spec_decode_metadata is None:
             sampler_output = self.sampler(
                 logits=logits,
@@ -1173,6 +1180,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         prompt_logprobs_dict = self._get_prompt_logprobs_dict(
             hidden_states,
             scheduler_output,
+            sampling_metadata
         )
 
         # Get the valid generated tokens.
@@ -1352,6 +1360,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         self,
         hidden_states: torch.Tensor,
         scheduler_output: "SchedulerOutput",
+        sampling_metadata: SamplingMetadata,
     ) -> dict[str, Optional[LogprobsTensors]]:
         num_prompt_logprobs_dict = self.input_batch.num_prompt_logprobs
         if not num_prompt_logprobs_dict:
@@ -1539,6 +1548,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             logit_bias=[None for _ in range(num_reqs)],
             allowed_token_ids_mask=None,
             bad_words_token_ids={},
+            gen_mode = dummy_tensors(0)
         )
         try:
             sampler_output = self.sampler(logits=logits,

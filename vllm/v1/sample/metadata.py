@@ -41,3 +41,6 @@ class SamplingMetadata:
 
     # req_index -> bad_words_token_ids
     bad_words_token_ids: dict[int, list[list[int]]]
+
+    # generation mode for each req_idex. (-1: no_temp_head, >=0: use corresponding temp_head)
+    gen_mode: torch.Tensor

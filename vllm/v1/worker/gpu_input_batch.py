@@ -219,6 +219,15 @@ class InputBatch:
 
         self.req_output_token_ids: list[Optional[list[int]]] = []
 
+        self.gen_mode = torch.empty((max_num_reqs, ),
+                                    dtype=torch.int32,
+                                    device=device)
+        self.gen_mode_cpu_tensor = torch.empty((max_num_reqs, ),
+                                               dtype=torch.int32,
+                                               device="cpu",
+                                               pin_memory=pin_memory)
+        self.gen_mode_cpu = self.gen_mode_cpu_tensor.numpy()
+        self.gen_mode_reqs: set[str] = set()
         # This is updated each time the batch constituents change.
         self.sampling_metadata = self._make_sampling_metadata()
 
@@ -350,6 +359,14 @@ class InputBatch:
             # No LoRA
             self.request_lora_mapping[req_index] = 0
 
+        extra_args = sampling_params.extra_args
+        if extra_args and 'gen_mode' in extra_args:
+            gen_mode = extra_args['gen_mode']
+            self.gen_mode_reqs.add(req_id)
+        else:
+            gen_mode = int(-1)
+        self.gen_mode_cpu[req_index] = gen_mode
+
     def remove_request(self, req_id: str) -> Optional[int]:
         """This method must always be followed by a call to condense()."""
 
@@ -372,6 +389,7 @@ class InputBatch:
         self.num_logprobs.pop(req_id, None)
         self.num_prompt_logprobs.pop(req_id, None)
         self.in_progress_prompt_logprobs_cpu.pop(req_id, None)
+        self.gen_mode_reqs.discard(req_id)
 
         # LoRA
         lora_id = self.request_lora_mapping[req_index]
@@ -422,6 +440,8 @@ class InputBatch:
             self.repetition_penalties_cpu[i2], self.repetition_penalties_cpu[i1]
         self.min_p_cpu[i1], self.min_p_cpu[i2] =\
             self.min_p_cpu[i2], self.min_p_cpu[i1]
+        self.gen_mode_cpu[i1], self.gen_mode_cpu[i2] =\
+            self.gen_mode_cpu[i2], self.gen_mode_cpu[i1]
 
         # NOTE: the following is unsafe
         # self.token_ids_cpu[i1, ...], self.token_ids_cpu[i2, ...], =\
@@ -501,6 +521,7 @@ class InputBatch:
             self.repetition_penalties_cpu[
                 empty_index] = self.repetition_penalties_cpu[last_req_index]
             self.min_p_cpu[empty_index] = self.min_p_cpu[last_req_index]
+            self.gen_mode_cpu[empty_index] = self.gen_mode_cpu[last_req_index]
             generator = self.generators.pop(last_req_index, None)
             if generator is not None:
                 self.generators[empty_index] = generator
@@ -564,6 +585,9 @@ class InputBatch:
             prompt_token_ids = self._make_prompt_token_ids_tensor()
         else:
             prompt_token_ids = None
+            
+        if not self.no_gen_mode:
+            copy_slice(self.gen_mode_cpu_tensor, self.gen_mode, num_reqs)
 
         allowed_token_ids_mask: Optional[torch.Tensor] = None
         if not self.no_allowed_token_ids:
@@ -591,6 +615,7 @@ class InputBatch:
             logit_bias=self.logit_bias[:num_reqs],
             allowed_token_ids_mask=allowed_token_ids_mask,
             bad_words_token_ids=self.bad_words_token_ids,
+            gen_mode=None if self.no_gen_mode else self.gen_mode[:num_reqs],
         )
 
     def _make_prompt_token_ids_tensor(self) -> torch.Tensor:
@@ -675,3 +700,7 @@ class InputBatch:
     @property
     def no_allowed_token_ids(self) -> bool:
         return len(self.has_allowed_token_ids) == 0
+    
+    @property
+    def no_gen_mode(self) -> bool:
+        return len(self.gen_mode_reqs) == 0
